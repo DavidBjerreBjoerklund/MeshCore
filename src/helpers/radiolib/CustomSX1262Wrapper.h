@@ -9,6 +9,27 @@
 #endif
 
 class CustomSX1262Wrapper : public RadioLibWrapper {
+#if defined(WIO_TRACKER_L1)
+protected:
+  int16_t applyTxPower(int8_t dbm) override {
+    auto* radio = static_cast<CustomSX1262*>(_radio);
+    int16_t status = radio->setDio2AsRfSwitch(SX126X_DIO2_AS_RF_SWITCH);
+    if (status != RADIOLIB_ERR_NONE) return status;
+    status = radio->setCurrentLimit(SX126X_CURRENT_LIMIT);
+    if (status != RADIOLIB_ERR_NONE) return status;
+    status = radio->setOutputPower(dbm);
+    if (status != RADIOLIB_ERR_NONE) return status;
+    // RadioLib restores the previous OCP register after setting the PA.
+    // Reassert the board-specific value and verify the actual register.
+    status = radio->setCurrentLimit(SX126X_CURRENT_LIMIT);
+    if (status != RADIOLIB_ERR_NONE) return status;
+    uint8_t ocp = 0;
+    status = radio->readRegister(RADIOLIB_SX126X_REG_OCP_CONFIGURATION, &ocp, 1);
+    if (status != RADIOLIB_ERR_NONE) return status;
+    return ocp == static_cast<uint8_t>(SX126X_CURRENT_LIMIT / 2.5f)
+        ? RADIOLIB_ERR_NONE : RADIOLIB_ERR_SPI_CMD_FAILED;
+  }
+#endif
 public:
   CustomSX1262Wrapper(CustomSX1262& radio, mesh::MainBoard& board) : RadioLibWrapper(radio, board) { }
 

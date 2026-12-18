@@ -47,11 +47,34 @@ uint32_t RadioLibWrapper::getRngSeed() {
   return _radio->random(0x7FFFFFFF);
 }
 
-void RadioLibWrapper::setTxPower(int8_t dbm) {
+int16_t RadioLibWrapper::setTxPower(int8_t dbm) {
 #if defined(USE_LR2021)
   idle();
+#elif defined(WIO_TRACKER_L1)
+  // Reconfiguring the PA during an active transmission is unsafe.
+  if ((state & ~STATE_INT_READY) == STATE_TX_WAIT) {
+    return _lastTxPowerStatus = RADIOLIB_ERR_UNKNOWN;
+  }
+  // Synchronise the wrapper state with the radio's standby state.
+  int16_t status = _radio->standby();
+  state = STATE_IDLE;
+  if (status != RADIOLIB_ERR_NONE) {
+    return _lastTxPowerStatus = status;
+  }
 #endif
-  _radio->setOutputPower(dbm);
+  _lastTxPowerStatus = applyTxPower(dbm);
+#if defined(WIO_TRACKER_L1)
+  // Retry once in standby; never claim an unsuccessful operation worked.
+  if (_lastTxPowerStatus != RADIOLIB_ERR_NONE) {
+    int16_t status = _radio->standby();
+    if (status == RADIOLIB_ERR_NONE) status = applyTxPower(dbm);
+    _lastTxPowerStatus = status;
+  }
+#endif
+  if (_lastTxPowerStatus != RADIOLIB_ERR_NONE) {
+    MESH_DEBUG_PRINTLN("RadioLibWrapper: setOutputPower(%d) failed: %d", dbm, _lastTxPowerStatus);
+  }
+  return _lastTxPowerStatus;
 }
 
 void RadioLibWrapper::idle() {

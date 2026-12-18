@@ -977,7 +977,10 @@ void MyMesh::begin() {
   _prefs.bw = constrain(_prefs.bw, 7.8f, 500.0f);
   _prefs.sf = constrain(_prefs.sf, 5, 12);
   _prefs.cr = constrain(_prefs.cr, 5, 8);
-  _prefs.tx_power_dbm = constrain(_prefs.tx_power_dbm, -9, MAX_LORA_TX_POWER);
+  if (_prefs.tx_power_dbm < -9 || _prefs.tx_power_dbm > MAX_LORA_TX_POWER) {
+    Serial.println("ERROR: invalid saved TX power; using board default");
+    _prefs.tx_power_dbm = LORA_TX_POWER;
+  }
   _prefs.gps_enabled = constrain(_prefs.gps_enabled, 0, 1);  // Ensure boolean 0 or 1
   _prefs.gps_interval = constrain(_prefs.gps_interval, 0, 86400);  // Max 24 hours
   _prefs.adc_multiplier = constrain(_prefs.adc_multiplier, 0.0f, 10.0f);
@@ -992,7 +995,15 @@ void MyMesh::begin() {
   _store->loadChannels(this);
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+ #if defined(WIO_TRACKER_L1)
+  int16_t txStatus = radio_driver.setTxPower(_prefs.tx_power_dbm);
+  if (txStatus != RADIOLIB_ERR_NONE) {
+    Serial.print("ERROR: TX power configuration failed: ");
+    Serial.println(txStatus);
+  }
+ #else
   radio_driver.setTxPower(_prefs.tx_power_dbm);
+ #endif
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
 
   board.attachDynamicPrefs(_prefs.getCustom());
@@ -1449,13 +1460,20 @@ void MyMesh::handleCmdFrame(size_t len) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
     }
   } else if (cmd_frame[0] == CMD_SET_RADIO_TX_POWER) {
+    if (len < 2) { writeErrFrame(ERR_CODE_ILLEGAL_ARG); return; }
     int8_t power = (int8_t)cmd_frame[1];
     if (power < -9 || power > MAX_LORA_TX_POWER) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+ #if defined(WIO_TRACKER_L1)
+    } else if (radio_driver.setTxPower(power) != RADIOLIB_ERR_NONE) {
+      writeErrFrame(ERR_CODE_BAD_STATE);
+ #endif
     } else {
       _prefs.tx_power_dbm = power;
       savePrefs();
+ #if !defined(WIO_TRACKER_L1)
       radio_driver.setTxPower(_prefs.tx_power_dbm);
+ #endif
       writeOKFrame();
     }
   } else if (cmd_frame[0] == CMD_SET_TUNING_PARAMS) {

@@ -154,12 +154,37 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     sprintf(reply, "> %d", (int32_t) getTxPower());
     return true;
   }
+#if defined(WIO_TRACKER_L1)
+  if (strcmp(command, "get tx.status") == 0) {
+    sprintf(reply, "> %d", (int)radio_driver.getLastTxPowerStatus());
+    return true;
+  }
+  if (memcmp(command, "set tx ", 7) == 0) {
+    char* end = nullptr;
+    long power = strtol(&command[7], &end, 10);
+    constexpr long maxPower = LORA_TX_POWER;
+    constexpr long minPower = -9;
+    if (end == &command[7] || *end != 0 || power < minPower || power > maxPower) {
+      strcpy(reply, "Error: invalid TX power");
+    } else {
+      int16_t status = radio_driver.setTxPower(static_cast<int8_t>(power));
+      if (status == RADIOLIB_ERR_NONE) {
+        setTxPower(static_cast<int8_t>(power));
+        strcpy(reply, "OK");
+      } else {
+        sprintf(reply, "Error: radio TX power %d", (int)status);
+      }
+    }
+    return true;
+  }
+#else
   if (memcmp(command, "set tx ", 7) == 0) {
     setTxPower(atoi(&command[7]));
     radio_driver.setTxPower(getTxPower());
     strcpy(reply, "OK");
     return true;
   }
+#endif
 
   if (strcmp(command, "get rxdelay") == 0) {
     sprintf(reply, "> %s", StrHelper::ftoa(getRxDelay()));

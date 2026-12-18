@@ -1,4 +1,5 @@
 #include "ConfigSerializer.h"
+#include <errno.h>
 #include <stdlib.h>   // atoi/atol/atof (Arduino.h pulls this in on-device, native builds do not)
 
 bool ConfigSerializer::saveSerial(Stream& s) {
@@ -104,16 +105,25 @@ bool ConfigSerializer::loadSerial(Stream& s) {
   Context context(&s, OP::READ);
   _context = &context;  // set the context for structure() call
   uint8_t sp = 0;   // object nesting stack pointer
+  bool rootSeen = false;
   int next_tok;
 
   // parse the Json file
   while ((next_tok = context.readNext()) > TOK_EOF) {
+    if (rootSeen && sp == 0 && next_tok != TOK_WHITESPACE) {
+      context.success = false;
+      break;
+    }
     if (next_tok == TOK_KEY) {
       context.setKey(sp, context.getToken());
     } else if (next_tok == TOK_VALUE) {
       _depth = 1;  // re-run the structure() hierarchy again (looking for specific key, at specific depth)
       structure();
     } else if (next_tok == TOK_START_OBJ) {
+      if (sp == 0) {
+        if (rootSeen) { context.success = false; break; }
+        rootSeen = true;
+      }
       if (sp < CONFIG_MAX_DEPTH - 1) {
         sp++;
       } else {
@@ -131,7 +141,7 @@ bool ConfigSerializer::loadSerial(Stream& s) {
       }
     }
   }
-  if (sp != 0 || next_tok == TOK_ERROR) {
+  if (!rootSeen || sp != 0 || next_tok == TOK_ERROR) {
     context.success = false;   // unmatched { }, or other parse error
   }
   _context = NULL;
@@ -264,7 +274,15 @@ void ConfigSerializer::def(const char* key, int8_t& value) {
     _context->file()->print((int32_t) value, 10);
   } else {
     if (_context->keyMatch(_depth, key)) {
-      value = atoi(_context->getToken());
+      const char* token = _context->getToken();
+      char* end = nullptr;
+      errno = 0;
+      long parsed = strtol(token, &end, 10);
+      if (errno == ERANGE || end == token || *end != 0 || parsed < INT8_MIN || parsed > INT8_MAX) {
+        _context->success = false;
+      } else {
+        value = static_cast<int8_t>(parsed);
+      }
     }
   }
 }

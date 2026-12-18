@@ -317,3 +317,34 @@ int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+class TestTxPower : public ConfigSerializer {
+protected:
+    void structure() override { def("tx", tx); }
+public:
+    int8_t tx = 22;
+};
+
+TEST(ConfigSerializer, RejectsWrappedTxPower) {
+    for (const char* json : {"{tx:248}", "{tx:-264}", "{tx:garbage}", "{tx:22.5}", "{tx:999999999999999999999}"}) {
+        MockInputStream s(json);
+        TestTxPower prefs;
+        EXPECT_FALSE(prefs.loadSerial(s)) << json;
+        EXPECT_EQ(22, prefs.tx) << json;
+    }
+}
+
+TEST(ConfigSerializer, PreservesValidNegativeTxPower) {
+    MockInputStream s("{tx:-8}");
+    TestTxPower prefs;
+    EXPECT_TRUE(prefs.loadSerial(s));
+    EXPECT_EQ(-8, prefs.tx);
+}
+
+TEST(ConfigSerializer, RejectsEmptyOrTruncatedDocument) {
+    for (const char* json : {"", "  ", "{tx:22", "{tx:22}{tx:-8}"}) {
+        MockInputStream s(json);
+        TestTxPower prefs;
+        EXPECT_FALSE(prefs.loadSerial(s)) << json;
+    }
+}

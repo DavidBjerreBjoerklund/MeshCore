@@ -28,6 +28,8 @@ protected:
   virtual bool isReceivingPacket() =0;
   virtual bool lastRxHadCRC() { return true; }
   virtual void doResetAGC();
+  int16_t _lastTxPowerStatus = RADIOLIB_ERR_NONE;
+  virtual int16_t applyTxPower(int8_t dbm) { return _radio->setOutputPower(dbm); }
 
 public:
   RadioLibWrapper(PhysicalLayer& radio, mesh::MainBoard& board)
@@ -53,7 +55,8 @@ public:
 
   virtual void setParams(float freq, float bw, uint8_t sf, uint8_t cr) = 0;
   uint32_t getRngSeed();
-  void setTxPower(int8_t dbm);
+  int16_t setTxPower(int8_t dbm);
+  int16_t getLastTxPowerStatus() const { return _lastTxPowerStatus; }
 
   virtual float getCurrentRSSI() =0;
   virtual uint8_t getSpreadingFactor() const { return LORA_SF; }

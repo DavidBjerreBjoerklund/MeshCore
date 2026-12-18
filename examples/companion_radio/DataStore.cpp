@@ -193,8 +193,22 @@ void DataStore::loadPrefs(NodePrefs& prefs) {
   if (_fs->exists("/prefs.json")) {
     File file = openRead(_fs, "/prefs.json");
     if (file) {
-      prefs.loadSerial(file);   // new Serial prefs
+      // Validate into a separate object first. A truncated file must not
+      // partially overwrite the live radio settings or other preferences.
+      NodePrefs probe;
+      bool valid = probe.loadSerial(file);
       file.close();
+      if (valid) {
+        File validated = openRead(_fs, "/prefs.json");
+        if (validated) {
+          if (!prefs.loadSerial(validated)) Serial.println("ERROR: reading validated preferences failed");
+          validated.close();
+        } else {
+          Serial.println("ERROR: preferences could not be reopened");
+        }
+      } else {
+        Serial.println("ERROR: corrupt preferences; defaults loaded, original file retained");
+      }
     }
   } else if (_fs->exists("/new_prefs")) {
     loadPrefsInt("/new_prefs", prefs);
