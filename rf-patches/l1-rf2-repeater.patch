@@ -1,0 +1,206 @@
+diff --git a/examples/simple_repeater/MyMesh.cpp b/examples/simple_repeater/MyMesh.cpp
+index be7d68e3..eb2c3aa5 100644
+--- a/examples/simple_repeater/MyMesh.cpp
++++ b/examples/simple_repeater/MyMesh.cpp
+@@ -561,0 +562,77 @@ void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, ui
++#if defined(WIO_TRACKER_L1)
++bool MyMesh::denyDiag(const char* reason, uint32_t& counter) {
++  ++counter;
++  snprintf(diag_last_drop, sizeof(diag_last_drop), "%s", reason);
++  return false;
++}
++void MyMesh::noteDiagTx(const mesh::Packet* pkt) {
++  ++diag_sent;
++  if (!pkt->isRouteFlood() || !mesh::Packet::isValidPathLen(pkt->path_len)) return;
++  auto& e = diag_tx[diag_tx_next++ % 16];
++  pkt->calculatePacketHash(e.hash);
++  memcpy(e.path, pkt->path, pkt->getPathByteLen());
++  e.path_len = pkt->path_len;
++  e.route = pkt->getRouteType();
++  if (pkt->hasTransportCodes()) memcpy(e.codes, pkt->transport_codes, sizeof(e.codes));
++  e.at = millis(); e.valid = true; e.echoed = false;
++}
++void MyMesh::noteDiagRx(const mesh::Packet* pkt) {
++  ++diag_rx;
++  if (!pkt->isRouteFlood() || !mesh::Packet::isValidPathLen(pkt->path_len)) return;
++  uint8_t hash[MAX_HASH_SIZE];
++  pkt->calculatePacketHash(hash);
++  for (auto& e : diag_tx) {
++    if (!e.valid || e.echoed || (uint32_t)(millis() - e.at) > 60000 ||
++        e.route != pkt->getRouteType() || memcmp(e.hash,hash,sizeof(hash))) continue;
++    if (pkt->hasTransportCodes() && memcmp(e.codes,pkt->transport_codes,sizeof(e.codes))) continue;
++    auto sz = pkt->getPathHashSize();
++    auto n = e.path_len & 63;
++    if ((e.path_len >> 6) + 1 != sz || pkt->getPathHashCount() != n + 1 ||
++        memcmp(e.path,pkt->path,n*sz)) continue;
++    e.echoed = true;
++    ++diag_echo;
++    if (!n) ++diag_origin_echo;
++    diag_last_echo_snr = pkt->_snr;
++    mesh::Utils::toHex(diag_last_echo, pkt->path + n*sz, sz);
++    break;
++  }
++}
++bool MyMesh::diagCommand(const char* cmd, char* reply) {
++  if (!strcmp(cmd,"diag")) {
++    snprintf(reply, 150, "rx=%lu queued=%lu tx=%lu fail=%lu echo=%lu released=%lu",
++      (unsigned long)diag_rx,(unsigned long)diag_fwd,(unsigned long)diag_sent,
++      (unsigned long)diag_fail,(unsigned long)diag_echo,(unsigned long)diag_release);
++  } else if (!strcmp(cmd,"diag.drop")) {
++    snprintf(reply,150,"disabled=%lu limit=%lu scope=%lu loop=%lu block=%lu last=%s",
++      (unsigned long)diag_disabled,(unsigned long)diag_limit,(unsigned long)diag_scope,
++      (unsigned long)diag_loop,(unsigned long)diag_blocked,diag_last_drop);
++  } else if (!strcmp(cmd,"diag.echo")) {
++    snprintf(reply,150,"echo=%lu originated=%lu last_hash=%s echo_snr_x4=%d", (unsigned long)diag_echo,(unsigned long)diag_origin_echo,diag_last_echo,(int)diag_last_echo_snr);
++  } else if (!strcmp(cmd,"diag.rf")) {
++    uint8_t regs[4] = {};
++    auto status = radio_driver.readDiagnosticRegisters(regs);
++    if (status != RADIOLIB_ERR_NONE) snprintf(reply,150,"RF read error/busy=%d",status);
++    else snprintf(reply,150,"tx=%d status=%d OCP=%02X RX_GAIN=%02X TX_CLAMP=%02X SENS=%02X",
++      _prefs.tx_power_dbm,radio_driver.getLastTxPowerStatus(),regs[0],regs[1],regs[2],regs[3]);
++  } else if (!strcmp(cmd,"diag.block")) {
++    char hex[7]="off";
++    if (diag_block_len) mesh::Utils::toHex(hex,diag_block,diag_block_len);
++    snprintf(reply,150,"last-hop flood block=%s (RAM only)",hex);
++  } else if (!strcmp(cmd,"diag.block off")) {
++    diag_block_len=0; strcpy(reply,"OK");
++  } else if (!strncmp(cmd,"diag.block ",11)) {
++    const char* hex=cmd+11;
++    auto n=strlen(hex);
++    uint8_t tmp[3]={};
++    if ((n!=2 && n!=4 && n!=6) || strspn(hex,"0123456789abcdefABCDEF") != n || !mesh::Utils::fromHex(tmp,n/2,hex)) strcpy(reply,"ERR: use 2, 4 or 6 hex digits");
++    else {memcpy(diag_block,tmp,n/2);diag_block_len=n/2;strcpy(reply,"OK: flood last-hop hash block (RAM only)");}
++  } else if (!strcmp(cmd,"diag.clear")) {
++    diag_rx=diag_fwd=diag_sent=diag_fail=diag_echo=diag_origin_echo=diag_disabled=diag_limit=diag_scope=diag_loop=diag_blocked=diag_release=0;
++    memset(diag_tx,0,sizeof(diag_tx)); diag_tx_next=0;
++    strcpy(diag_last_echo,"-"); strcpy(diag_last_drop,"-"); diag_last_echo_snr=0;
++    strcpy(reply,"OK");
++  } else return false;
++  return true;
++}
++#endif
++
+@@ -562,0 +640,6 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#if defined(WIO_TRACKER_L1)
++  if (_prefs.disable_fwd) return denyDiag("forward_disabled",diag_disabled);
++  if (packet->isRouteFlood() && diag_block_len && packet->getPathHashSize()==diag_block_len &&
++      packet->getPathHashCount() && !memcmp(diag_block,packet->path + (packet->getPathHashCount()-1)*diag_block_len,diag_block_len))
++    return denyDiag("blocked_last_hop",diag_blocked);
++#else
+@@ -563,0 +647 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#endif
+@@ -565,0 +650,3 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#if defined(WIO_TRACKER_L1)
++    return denyDiag("hop_limit",diag_limit);
++#else
+@@ -566,0 +654 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#endif
+@@ -569,0 +658,3 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#if defined(WIO_TRACKER_L1)
++    return denyDiag("scope",diag_scope);
++#else
+@@ -570,0 +662 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#endif
+@@ -582,0 +675,3 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#if defined(WIO_TRACKER_L1)
++      return denyDiag("loop",diag_loop);
++#else
+@@ -583,0 +679 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
++#endif
+@@ -633,0 +730,3 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
++#if defined(WIO_TRACKER_L1)
++  noteDiagTx(pkt);
++#endif
+@@ -658,0 +758,3 @@ void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
++#if defined(WIO_TRACKER_L1)
++  ++diag_fail;
++#endif
+@@ -695,0 +798,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
++#if defined(WIO_TRACKER_L1)
++  noteDiagRx(pkt);
++  auto action = Mesh::onRecvPacket(pkt);
++  if (action == ACTION_RELEASE) ++diag_release;
++  else if (action != ACTION_MANUAL_HOLD) ++diag_fwd;
++  return action;
++#else
+@@ -696,0 +806 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
++#endif
+@@ -1116,0 +1227,5 @@ void MyMesh::begin(FILESYSTEM *fs) {
++#if defined(WIO_TRACKER_L1)
++  if (_prefs.tx_power_dbm < -9 || _prefs.tx_power_dbm > LORA_TX_POWER) _prefs.tx_power_dbm=LORA_TX_POWER;
++  auto txStatus=radio_driver.setTxPower(_prefs.tx_power_dbm);
++  if (txStatus != RADIOLIB_ERR_NONE) Serial.printf("ERROR: TX power status %d\n",txStatus);
++#else
+@@ -1117,0 +1233 @@ void MyMesh::begin(FILESYSTEM *fs) {
++#endif
+@@ -1376,0 +1493,3 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
++#if defined(WIO_TRACKER_L1)
++  if (diagCommand(command,reply)) return;
++#endif
+diff --git a/examples/simple_repeater/MyMesh.h b/examples/simple_repeater/MyMesh.h
+index 77955c45..0b885145 100644
+--- a/examples/simple_repeater/MyMesh.h
++++ b/examples/simple_repeater/MyMesh.h
+@@ -97,0 +98,22 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
++#if defined(WIO_TRACKER_L1)
++  // Volatile diagnostic state, independent of stored preferences and identity.
++  struct EchoEntry {
++    uint8_t hash[MAX_HASH_SIZE], path[MAX_PATH_SIZE], path_len, route;
++    uint16_t codes[2];
++    uint32_t at;
++    bool valid, echoed;
++  };
++  EchoEntry diag_tx[16] = {};
++  uint8_t diag_tx_next = 0;
++  uint32_t diag_rx = 0, diag_fwd = 0, diag_sent = 0, diag_fail = 0,
++    diag_echo = 0, diag_origin_echo = 0, diag_disabled = 0, diag_limit = 0, diag_scope = 0,
++    diag_loop = 0, diag_blocked = 0, diag_release = 0;
++  uint8_t diag_block[3] = {}, diag_block_len = 0;
++  char diag_last_echo[7] = "-";
++  char diag_last_drop[24] = "-";
++  int8_t diag_last_echo_snr = 0;
++  void noteDiagTx(const mesh::Packet* pkt);
++  void noteDiagRx(const mesh::Packet* pkt);
++  bool diagCommand(const char* command, char* reply);
++  bool denyDiag(const char* reason, uint32_t& counter);
++#endif
+diff --git a/src/helpers/CommonCLI.cpp b/src/helpers/CommonCLI.cpp
+index 436dc5c9..9b2d4cc9 100644
+--- a/src/helpers/CommonCLI.cpp
++++ b/src/helpers/CommonCLI.cpp
+@@ -37,0 +38,7 @@ void CommonCLI::loadPrefs(FILESYSTEM* fs) {
++#if defined(WIO_TRACKER_L1)
++      // Preserve successfully parsed settings (especially ACL/password and
++      // scope-related settings). Invalid int8 values are left unchanged by
++      // ConfigSerializer; startup also checks the board TX range.
++      if (!_prefs->loadSerial(file)) Serial.println("WARNING: invalid preferences field(s); check settings");
++      file.close();
++#else
+@@ -39,0 +47 @@ void CommonCLI::loadPrefs(FILESYSTEM* fs) {
++#endif
+diff --git a/src/helpers/radiolib/CustomSX1262Wrapper.h b/src/helpers/radiolib/CustomSX1262Wrapper.h
+index e2388c5b..0fb9b34d 100644
+--- a/src/helpers/radiolib/CustomSX1262Wrapper.h
++++ b/src/helpers/radiolib/CustomSX1262Wrapper.h
+@@ -33,0 +34,15 @@ public:
++#if defined(WIO_TRACKER_L1)
++  int16_t readDiagnosticRegisters(uint8_t (&regs)[4]) {
++    // Read-only, do not stop an active transmission or switch radio mode.
++    if (!isInRecvMode()) return RADIOLIB_ERR_UNKNOWN;
++    auto* radio = static_cast<CustomSX1262*>(_radio);
++    const uint16_t addr[] = {RADIOLIB_SX126X_REG_OCP_CONFIGURATION,
++      RADIOLIB_SX126X_REG_RX_GAIN, RADIOLIB_SX126X_REG_TX_CLAMP_CONFIG,
++      RADIOLIB_SX126X_REG_SENSITIVITY_CONFIG};
++    for (unsigned i=0; i<4; ++i) {
++      auto result = radio->readRegister(addr[i], &regs[i], 1);
++      if (result != RADIOLIB_ERR_NONE) return result;
++    }
++    return RADIOLIB_ERR_NONE;
++  }
++#endif
+diff --git a/variants/wio-tracker-l1/platformio.ini b/variants/wio-tracker-l1/platformio.ini
+index 75d02e1f..d692b803 100644
+--- a/variants/wio-tracker-l1/platformio.ini
++++ b/variants/wio-tracker-l1/platformio.ini
+@@ -38,0 +39 @@ build_flags =
++  -D FIRMWARE_VERSION='"v1.19.0-RF2"'
